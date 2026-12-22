@@ -2,8 +2,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 
-G = 1.0
-SOFTEN = 1e-6
+from physics import center, circular_speed, step, total_energy
+
 MAX_BODIES = 32
 DROP_MASS = 1.0
 DROP_SIZE = 6
@@ -22,11 +22,12 @@ PRESETS = {
         'pos': np.array([[0., 0.], [150., 0.], [0., 200.], [-260., 0.]]),
         'vel': np.array([
             [0., 0.],
-            [0., np.sqrt(G * 1000.0 / 150)],
-            [-np.sqrt(G * 1000.0 / 200), 0.],
-            [0., -np.sqrt(G * 1000.0 / 260)],
+            [0., circular_speed(1000.0, 150, 2.0)],
+            [-circular_speed(1000.0, 200, 2.0), 0.],
+            [0., -circular_speed(1000.0, 260, 2.0)],
         ]),
         'dt': 0.05,
+        'eps': 2.0,  # softening length, about the drawn size of the star
         'xlim': (-350.0, 350.0),
         'colors': ['gold', '#35D0E0', '#FF4D6D', '#8A7BFF'],
         'sizes': [12, 6, 6, 6],
@@ -44,7 +45,8 @@ PRESETS = {
             [_F8_VX, _F8_VY],
             [-2 * _F8_VX, -2 * _F8_VY],
         ]),
-        'dt': 0.001,
+        'dt': 0.008,
+        'eps': 0.01,
         'xlim': (-2.0, 2.0),
         'colors': ['#35D0E0', '#FF4D6D', '#F4D35E'],
         'sizes': [8, 8, 8],
@@ -54,37 +56,12 @@ PRESETS = {
 active = 'planets'
 cfg = PRESETS[active]
 masses = cfg['masses'].copy()
-pos = cfg['pos'].copy()
-vel = cfg['vel'].copy()
-dt = cfg['dt']
+pos, vel = center(cfg['pos'], cfg['vel'], masses)
+dt, eps = cfg['dt'], cfg['eps']
 body_colors = list(cfg['colors'])
 body_sizes = list(cfg['sizes'])
-
-
-def accel(pos):
-    acc = np.zeros_like(pos)
-    for i in range(len(pos)):
-        for j in range(len(pos)):
-            if i != j:
-                r = pos[j] - pos[i]
-                d = np.hypot(*r) + SOFTEN
-                acc[i] += G * masses[j] * r / d**3
-    return acc
-
-
-def total_energy(pos, vel):
-    ke = 0.5 * np.sum(masses * np.sum(vel**2, axis=1))
-    pe = 0.0
-    for i in range(len(pos)):
-        for j in range(i + 1, len(pos)):
-            d = np.hypot(*(pos[j] - pos[i])) + SOFTEN
-            pe -= G * masses[i] * masses[j] / d
-    return ke + pe
-
-
 trails = [[p.copy()] for p in pos]
-acc = accel(pos)
-E0 = total_energy(pos, vel)
+E0 = total_energy(pos, vel, masses, eps)
 
 fig, ax = plt.subplots(figsize=(7, 7))
 fig.set_facecolor('black')
@@ -127,18 +104,16 @@ def sync_artists():
 
 
 def apply_preset(name):
-    global active, cfg, masses, pos, vel, dt, trails, acc, E0, body_colors, body_sizes
+    global active, cfg, masses, pos, vel, dt, eps, trails, E0, body_colors, body_sizes
     active = name
     cfg = PRESETS[name]
     masses = cfg['masses'].copy()
-    pos = cfg['pos'].copy()
-    vel = cfg['vel'].copy()
-    dt = cfg['dt']
+    pos, vel = center(cfg['pos'], cfg['vel'], masses)
+    dt, eps = cfg['dt'], cfg['eps']
     body_colors = list(cfg['colors'])
     body_sizes = list(cfg['sizes'])
     trails = [[p.copy()] for p in pos]
-    acc = accel(pos)
-    E0 = total_energy(pos, vel)
+    E0 = total_energy(pos, vel, masses, eps)
     lim = cfg['xlim']
     ax.set_xlim(*lim)
     ax.set_ylim(*lim)
@@ -147,7 +122,7 @@ def apply_preset(name):
 
 def add_body(x, y):
     """Drop a new body at rest at (x, y)."""
-    global masses, pos, vel, trails, acc, E0, body_colors, body_sizes
+    global masses, pos, vel, trails, E0, body_colors, body_sizes
     if len(masses) >= MAX_BODIES:
         return
     masses = np.append(masses, DROP_MASS)
@@ -157,8 +132,7 @@ def add_body(x, y):
     color = PALETTE[len(body_colors) % len(PALETTE)]
     body_colors.append(color)
     body_sizes.append(DROP_SIZE)
-    acc = accel(pos)
-    E0 = total_energy(pos, vel)  # re-baseline after the discontinuous insert
+    E0 = total_energy(pos, vel, masses, eps)  # re-baseline after the discontinuous insert
     sync_artists()
 
 
@@ -183,19 +157,14 @@ apply_preset(active)
 
 
 def update(_):
-    global pos, vel, acc
-    steps = 8 if active == 'figure8' else 1
-    for _ in range(steps):
-        vhalf = vel + 0.5 * acc * dt          # velocity Verlet
-        pos = pos + vhalf * dt
-        acc = accel(pos)
-        vel = vhalf + 0.5 * acc * dt
+    global pos, vel
+    pos, vel = step(pos, vel, masses, eps, dt)
     for i in range(len(pos)):
         trails[i].append(pos[i].copy())
         t = np.array(trails[i][-400:])
         pts[i].set_data([pos[i, 0]], [pos[i, 1]])
         lines[i].set_data(t[:, 0], t[:, 1])
-    E = total_energy(pos, vel)
+    E = total_energy(pos, vel, masses, eps)
     dE = (E - E0) / abs(E0) if E0 != 0 else 0.0
     energy_text.set_text(
         f'{cfg["name"]}  ·  N={len(masses)}\nE = {E:.6f}\nΔE/E₀ = {dE:+.2e}'
@@ -203,5 +172,6 @@ def update(_):
     return pts + lines + [energy_text, hint_text]
 
 
-anim = FuncAnimation(fig, update, frames=3000, interval=20, blit=True)
-plt.show()
+if __name__ == '__main__':
+    anim = FuncAnimation(fig, update, interval=20, blit=True, cache_frame_data=False)
+    plt.show()
